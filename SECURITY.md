@@ -1,6 +1,6 @@
 # Security
 
-AI Usage Monitor is a small local, read-only tool. Public source is currently pre-release; no stable releases have been issued.
+AI Usage Monitor is a small local, read-only tool. Please report issues affecting v1.0.0 or the latest public source.
 
 ## Safe operation
 

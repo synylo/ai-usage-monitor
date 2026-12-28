@@ -117,11 +117,11 @@ This is an independent community project, not affiliated with or endorsed by Ope
 
 ## Status
 
-Pre-release public source, following the independent audit. The original Windows monitor was tested with Codex CLI 0.180.0. The revised source and regression tests were verified on Linux with Node.js 24.24.0 using simulated RPC and browser DOM, not a live account. Windows autostart, rollback, Windows CLI resolution and a full browser run still need verification. Compatibility with future CLI changes is not guaranteed.
+v1.0.0 — initial public version. Two independent AI-assisted code reviews were completed and their findings addressed in source. All ten smoke and regression test groups passed on Linux (Node.js 24.24.0) and Windows PowerShell 5.1 using simulated RPC and browser DOM. On Windows, an existing installation was successfully updated, the scheduled task launched the server, and the dashboard remained accessible at its previous URL. The original monitor was tested with a live ChatGPT subscription using Codex CLI 0.180.0. A clean Windows install, launch after reboot, uninstall, forced rollback, full browser automation, separate-device LAN access on the revised build, and macOS still need verification. Compatibility with future CLI changes is not guaranteed.
 
 ## Development
 
-Run `node smoke-test.cjs` to test against simulated RPC responses and a minimal browser DOM. The tests cover account changes, malformed data, fresh quota selection, protected endpoints, time estimates, incomplete history, hidden-history cleanup, rejected rate input, aborted polling and stable URLs. No live account is needed. The fixture is designed for Linux/macOS and Windows; only Linux has been exercised. With Playwright and Chromium installed separately, set `DASHBOARD_SCREENSHOT` to a file path (and optionally `CHROMIUM_PATH`) to run the full browser test and capture a synthetic-data screenshot.
+Run `node smoke-test.cjs` to test against simulated RPC responses and a minimal browser DOM. The tests cover account changes, malformed data, fresh quota selection, protected endpoints, time estimates, incomplete history, hidden-history cleanup, rejected rate input, aborted polling and stable URLs. No live account is needed. The fixture has passed on Linux and Windows; macOS has not been exercised. With Playwright and Chromium installed separately, set `DASHBOARD_SCREENSHOT` to a file path (and optionally `CHROMIUM_PATH`) to run the full browser test and capture a synthetic-data screenshot.
 
 For security concerns, see [SECURITY.md](SECURITY.md).
 
