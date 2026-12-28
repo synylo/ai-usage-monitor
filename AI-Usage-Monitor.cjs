@@ -43,18 +43,22 @@ function normalizeLimits(r) {
     .find(x=>record(x)&&(x.limitId==null||x.limitId==='codex'));
   const legacy=record(r?.rateLimits)&&(r.rateLimits.limitId==null||r.rateLimits.limitId==='codex')?r.rateLimits:null;
   const now=Date.now()/1000;
+  const windows=new Map();
   for(const main of [explicit,legacy]){
-    const windows=new Map();
     for(const w of [main?.primary,main?.secondary]){
       if(!record(w)||![300,10080].includes(w.windowDurationMins))continue;
       const used=num(w.usedPercent),reset=num(w.resetsAt);
       // Bound the window to prevent malformed values driving unbounded UI work.
       if(used===null||used<0||used>100||!Number.isSafeInteger(reset)||reset<=0||reset>now+w.windowDurationMins*60+600)continue;
-      windows.set(w.windowDurationMins,{minutes:w.windowDurationMins,used,reset});
+      const previous=windows.get(w.windowDurationMins);
+      // Prefer a fresh explicit Codex window; use the compatible legacy window
+      // only if the explicit window is missing or expired. Never use another product.
+      if(!previous||(previous.reset<=now&&reset>now)){
+        windows.set(w.windowDurationMins,{minutes:w.windowDurationMins,used,reset});
+      }
     }
-    if(windows.size)return [...windows.values()];
   }
-  return [];
+  return [...windows.values()];
 }
 function normalizeUsage(r) {
   const seen = new Map();
@@ -233,7 +237,7 @@ function dateTime(t){return new Date(t).toLocaleString(locale(),{hour:'2-digit',
 function stampTime(t){const d=new Date(t);return d.toLocaleTimeString(locale(),{hour:'2-digit',minute:'2-digit',hour12:false})+', '+d.toLocaleDateString(locale(),{day:'2-digit',month:'short',year:'numeric'})}
 let rate=2;try{const v=localStorage.getItem('usage-rate-v2');if(v!==null&&n(Number(v))&&Number(v)>=0&&Number(v)<=10000)rate=Number(v)}catch{}el('rate').value=String(rate);
 function price(x){return n(x)?'≈ '+money.format(x*rate/1e6):'—'}
-function setRate(){const v=el('rate').value.trim();if(v===''||!n(Number(v))||Number(v)<0||Number(v)>10000)return;rate=Number(v);try{localStorage.setItem('usage-rate-v2',String(rate))}catch{}renderStats();if(el('history').open)renderHistory()}
+function setRate(){const v=el('rate').value.trim();if(v===''||!n(Number(v))||Number(v)<0||Number(v)>10000){el('rate').value=String(rate);return}rate=Number(v);el('rate').value=String(rate);try{localStorage.setItem('usage-rate-v2',String(rate))}catch{}renderStats();if(el('history').open)renderHistory()}
 function forecast(w,at,now){
  const reset=n(w?.reset)?w.reset:null,used=n(w?.used)?clamp(w.used,0,100):null,window=n(w?.minutes)?w.minutes*60:null;
  if(reset===null||used===null||window===null||!n(at)||reset<=now||now-at/1000>900)return {seconds:null,reason:tr('Not enough data for projection','Недостатньо даних для прогнозу')};
@@ -321,7 +325,12 @@ function renderAlerts(){
 el('enableAlerts').onclick=async()=>{if(!nativeAvailable())return;try{await Notification.requestPermission()}catch{}alertButton();renderAlerts()};
 alertButton();
 function renderStats(){const u=data?.snapshot?.usage||{},map=new Map((u.days||[]).map(x=>[x.date,x.tokens])),d=dates(7),recent=d.filter(x=>map.has(x)),sum=recent.reduce((a,x)=>a+map.get(x),0);const show=(id,x)=>{el(id).textContent=n(x)?fmt.format(x):'—';el(id).title=n(x)?exact.format(x)+tr(' tokens',' токенів'):'';el(id+'Cost').textContent=price(x);el(id+'Cost').title=tr('Estimated API-equivalent value at the reference rate; not actual charges','Орієнтовна вартість за умовним тарифом API; не фактичне списання')};show('today',map.get(dateKey(new Date())));show('week',recent.length?sum:null);show('peak',u.peak);show('total',u.lifetime);el('weekNote').hidden=!data?.snapshot||!n(data.snapshot.usageAt)||recent.length===7;el('weekNote').textContent=tr('Data available for ','Дані доступні за ')+recent.length+tr(' of 7 days',' із 7 днів')}
-function renderHistory(){const map=new Map((data?.snapshot?.usage?.days||[]).map(x=>[x.date,x.tokens]));let ds=el('range').value==='all'?[...map.keys()].sort():dates(Number(el('range').value));const graph=el('view').value==='graph';el('tableWrap').hidden=graph;el('chartWrap').hidden=!graph;
+function clearHistory(){el('rows').replaceChildren();el('chart').replaceChildren()}
+function renderHistory(){
+ clearHistory();
+ const graph=el('view').value==='graph';el('tableWrap').hidden=graph;el('chartWrap').hidden=!graph;
+ if(!data?.snapshot||!n(data.snapshot.usageAt))return;
+ const map=new Map((data?.snapshot?.usage?.days||[]).map(x=>[x.date,x.tokens]));let ds=el('range').value==='all'?[...map.keys()].sort():dates(Number(el('range').value));
  if(!graph){const body=el('rows');body.replaceChildren();for(const d of [...ds].reverse()){const row=document.createElement('tr'),v=map.get(d);if(!n(v))row.className='missing';for(const x of [dateLabel(d),n(v)?exact.format(v):tr('No data','Немає даних'),price(v)]){const td=document.createElement('td');td.textContent=x;row.append(td)}body.append(row)}return}
  const max=Math.max(1,...ds.map(d=>map.get(d)||0)), chart=el('chart');chart.replaceChildren();chart.style.gridTemplateColumns='repeat('+Math.max(1,ds.length)+',minmax(43px,1fr))';
  for(const d of ds){const v=map.get(d),col=document.createElement('div');col.className='col';col.title=dateLabel(d)+': '+(n(v)?exact.format(v)+tr(' tokens · ',' токенів · ')+price(v):tr('No data','Немає даних'));const val=document.createElement('span');val.className='value';val.textContent=n(v)?fmt.format(v):'—';const area=document.createElement('div');area.className='bararea';const bar=document.createElement('div');bar.className='stick'+(n(v)?'':' missing');bar.style.height=n(v)?Math.max(2,v/max*100)+'%':'3px';const date=document.createElement('span');date.className='date';date.textContent=lang==='uk'?d.slice(8)+'.'+d.slice(5,7):d.slice(5,7)+'/'+d.slice(8);area.append(bar);col.append(val,area,date);chart.append(col)}}
@@ -343,7 +352,8 @@ function renderStatus(){
 }
 function render(){
  renderStatus();renderWindow(300,'5');renderWindow(10080,'7');renderAlerts();renderStats();
- if(el('history').open)renderHistory();
+ // Clear the inactive view too, including when a fast account switch skips the loading state.
+ if(el('history').open)renderHistory();else clearHistory();
 }
 let polling=false;
 async function poll(){
@@ -359,7 +369,7 @@ async function poll(){
    data={snapshot:null,status:'unavailable',error:null};render();
  }finally{clearTimeout(timer);polling=false;}
 }
-el('rate').onchange=setRate;el('resetRate').onclick=()=>{el('rate').value=2;setRate()};el('range').onchange=renderHistory;el('view').onchange=renderHistory;el('history').ontoggle=()=>{if(el('history').open)renderHistory()};el('full').onclick=()=>{if(document.fullscreenElement)document.exitFullscreen?.();else document.documentElement.requestFullscreen?.().catch(()=>{})};
+el('rate').onchange=setRate;el('resetRate').onclick=()=>{el('rate').value=2;setRate()};el('range').onchange=renderHistory;el('view').onchange=renderHistory;el('history').ontoggle=()=>{if(el('history').open)renderHistory();else clearHistory()};el('full').onclick=()=>{if(document.fullscreenElement)document.exitFullscreen?.();else document.documentElement.requestFullscreen?.().catch(()=>{})};
 el('lang').onchange=()=>{lang=el('lang').value==='uk'?'uk':'en';try{localStorage.setItem('usage-language',lang)}catch{}applyLanguage()};applyLanguage();poll();setInterval(poll,15000);setInterval(()=>{renderStatus();renderWindow(300,'5');renderWindow(10080,'7');renderAlerts()},30000);
 </script></body></html>`;
 const server=http.createServer((req,res)=>{

@@ -70,7 +70,7 @@ To disable autostart:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\AI-Usage-Startup.ps1 -Uninstall
 ~~~
 
-Your installed files, saved dashboard URL key and settings are retained. The installer requires Windows Script Host with the VBScript engine and Task Scheduler. It checks these prerequisites before interrupting an existing installation, refuses to replace an unrelated scheduled task and attempts to restore the previous task and files if an update fails. If automatic rollback fails, it prints the backup location for manual recovery. No admin rights are intended to be needed, but organization policies may prevent task registration.
+Your installed files, saved dashboard URL key and settings are retained. The installer requires Windows Script Host with the VBScript engine and Task Scheduler. It checks these prerequisites before interrupting an existing installation, refuses to replace an unrelated scheduled task and attempts to restore the previous task and files if an update fails. If automatic rollback fails, it prints the backup location for manual recovery, including the exported previous task XML when a task existed. No admin rights are intended to be needed, but organization policies may prevent task registration.
 
 ### macOS / Linux (manual launch)
 
@@ -121,7 +121,7 @@ Pre-release public source, following the independent audit. The original Windows
 
 ## Development
 
-Run `node smoke-test.cjs` to test against simulated RPC responses and a minimal browser DOM. The tests cover account changes, malformed data, quota selection, protected endpoints, time estimates, incomplete history, aborted polling and stable URLs. No live account is needed. The fixture is designed for Linux/macOS and Windows; only Linux has been exercised. With Playwright and Chromium installed separately, set `DASHBOARD_SCREENSHOT` to a file path (and optionally `CHROMIUM_PATH`) to run the full browser test and capture a synthetic-data screenshot.
+Run `node smoke-test.cjs` to test against simulated RPC responses and a minimal browser DOM. The tests cover account changes, malformed data, fresh quota selection, protected endpoints, time estimates, incomplete history, hidden-history cleanup, rejected rate input, aborted polling and stable URLs. No live account is needed. The fixture is designed for Linux/macOS and Windows; only Linux has been exercised. With Playwright and Chromium installed separately, set `DASHBOARD_SCREENSHOT` to a file path (and optionally `CHROMIUM_PATH`) to run the full browser test and capture a synthetic-data screenshot.
 
 For security concerns, see [SECURITY.md](SECURITY.md).
 

@@ -35,6 +35,15 @@ readline.createInterface({input:process.stdin}).on('line',s=>{
   result={rateLimits:quota('codex')};
   if(mode==='fallback')result={rateLimitsByLimitId:{other:quota('other',83)},rateLimits:quota('codex',11)};
   if(mode==='map-key')result={rateLimitsByLimitId:{codex:{...quota('codex',22),limitId:null}},rateLimits:quota('other',83)};
+  if(mode==='expired-fallback'){
+   const primary=quota('codex',83);primary.primary.resetsAt=now-1;
+   const legacy=quota('codex',16);legacy.secondary.usedPercent=99;
+   result={rateLimitsByLimitId:{codex:primary},rateLimits:legacy};
+  }
+  if(mode==='expired-other'){
+   const primary=quota('codex',83);primary.primary.resetsAt=now-1;
+   result={rateLimitsByLimitId:{codex:primary},rateLimits:quota('other',16)};
+  }
   if(mode==='wrong-product')result={rateLimitsByLimitId:{other:quota('other',83)},rateLimits:quota('other',83)};
   if(mode==='malformed')result={rateLimits:{limitId:'codex',primary:{windowDurationMins:300,usedPercent:-1,resetsAt:now+100000000}}};
   if(mode==='empty')result={};
@@ -149,6 +158,11 @@ async function serverTests(){
   pass('empty RPC and null messages handled without crashing');
   setMode('fallback');await waitData(session,x=>x.status==='ok'&&x.snapshot.limits[0].used===11);
   setMode('map-key');await waitData(session,x=>x.status==='ok'&&x.snapshot.limits[0].used===22);
+  setMode('expired-fallback');const fresh=await waitData(session,x=>x.status==='ok'&&x.snapshot.limits.find(w=>w.minutes===300)?.used===16);
+  assert.equal(fresh.snapshot.limits.find(w=>w.minutes===10080).used,71);
+  setMode('expired-other');const expired=await waitData(session,x=>x.status==='ok'&&x.snapshot.limits.find(w=>w.minutes===300)?.used===83);
+  assert.ok(expired.snapshot.limits.find(w=>w.minutes===300).reset<=Date.now()/1000);
+  pass('fresh legacy quota replaces expired explicit window, fresh explicit and product isolation preserved');
   setMode('wrong-product');await waitData(session,x=>x.status==='partial'&&x.snapshot.limits.length===0&&x.snapshot.limitsAt===null);
   setMode('malformed');await waitData(session,x=>x.status==='error'&&x.snapshot===null);
   pass('explicit Codex group, legacy fallback, unrelated and malformed data');
@@ -157,7 +171,8 @@ async function serverTests(){
 function domStub(){
  const all=new Map();
  function element(){
-  return {textContent:'',title:'',className:'',value:'',hidden:false,open:false,style:{},dataset:{},children:[],
+  let value='';
+  return {textContent:'',title:'',className:'',get value(){return value},set value(v){value=String(v)},hidden:false,open:false,style:{},dataset:{},children:[],
    append(...x){this.children.push(...x)},replaceChildren(...x){this.children=x},querySelectorAll(){return []},setAttribute(){},remove(){}};
  }
  return {document:{getElementById(id){if(!all.has(id))all.set(id,element());return all.get(id)},createElement:element,querySelectorAll(){return []},documentElement:element()},all};
@@ -178,6 +193,30 @@ async function frontendTests(){
  assert.equal(all.get('weekNote').hidden,false);
  assert.equal(all.get('weekNote').textContent,'Data available for 1 of 7 days');
  assert.equal(all.get('todayCost').textContent,'≈ $8.40');
+ // Reject invalid values without retaining misleading input.
+ for(const value of ['10001','-1','','invalid']){
+  all.get('rate').value=value;evaluate('setRate()');
+  assert.equal(all.get('rate').value,'2');assert.equal(all.get('todayCost').textContent,'≈ $8.40');
+ }
+ all.get('rate').value='3.5';evaluate('setRate()');assert.equal(all.get('todayCost').textContent,'≈ $14.70');
+ all.get('resetRate').onclick();assert.equal(all.get('rate').value,'2');
+ pass('invalid reference rate restored and valid rates still apply');
+ // Open each view, then close and simulate logout, failed requests, and fast account switches.
+ all.get('history').open=true;all.get('range').value='7';all.get('view').value='table';evaluate('renderHistory()');
+ assert.ok(all.get('rows').children.length>0);
+ all.get('view').value='graph';evaluate('renderHistory()');assert.ok(all.get('chart').children.length>0);
+ assert.equal(all.get('rows').children.length,0);
+ // A collapsed view might have been rendered before a refresh arrives.
+ all.get('history').open=false;const validAnswer=answer;
+ answer={status:'error',snapshot:null,error:'signed out'};await evaluate('poll()');
+ assert.equal(all.get('rows').children.length,0);assert.equal(all.get('chart').children.length,0);
+ answer=validAnswer;await evaluate('poll()');all.get('history').open=true;evaluate('renderHistory()');
+ assert.ok(all.get('chart').children.length>0);
+ answer={status:'partial',snapshot:{...validAnswer.snapshot,usageAt:null,usage:{days:[],peak:null,lifetime:null}}};await evaluate('poll()');
+ assert.equal(all.get('chart').children.length,0);assert.equal(all.get('rows').children.length,0);
+ answer=validAnswer;await evaluate('poll()');all.get('history').open=false;all.get('history').ontoggle();
+ assert.equal(all.get('chart').children.length,0);
+ pass('both history views cleared on collapse, logout or invalid usage');
  assert.equal(evaluate('forecast(data.snapshot.limits[0],data.snapshot.limitsAt,Date.now()/1000).seconds'),10800);
  clock+=240000;
  assert.equal(evaluate('forecast(data.snapshot.limits[0],data.snapshot.limitsAt,Date.now()/1000).seconds'),10560);

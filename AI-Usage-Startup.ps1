@@ -103,7 +103,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'VBScript is not available. Use manual launch or enable the Windows optional component if appropriate.' }
 
     $wasRunning = $previous -and $previous.State -eq 'Running'
-    if ($previous) { $previousXml = Export-ScheduledTask -TaskName $task -TaskPath $taskPath }
+    if ($previous) {
+        $previousXml = Export-ScheduledTask -TaskName $task -TaskPath $taskPath
+        Set-Content -LiteralPath (Join-Path $backup 'previous-task.xml') -Value $previousXml -Encoding Unicode
+    }
     foreach ($file in @($app,$launcher)) {
         if (Test-Path -LiteralPath $file -PathType Leaf) { Copy-Item -LiteralPath $file -Destination $backup }
     }
