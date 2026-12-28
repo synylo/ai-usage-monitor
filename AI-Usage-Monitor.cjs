@@ -1,4 +1,4 @@
-// AI Usage Monitor v1.0.0 - local, read-only dashboard. Node.js 20+; no project dependencies.
+// AI Usage Monitor v1.0.0 - local, read-only dashboard. supported Node.js LTS; no project dependencies.
 'use strict';
 const http = require('node:http');
 const os = require('node:os');
@@ -24,38 +24,47 @@ function persistentKey(){
 }
 const KEY = persistentKey();
 const BASE = '/' + KEY + '/';
-const CACHE = path.join(HISTORY, 'usage.json');
+// Usage stays in memory only. Never load a previous account's cached snapshot.
+const legacyCache = path.join(HISTORY, 'usage.json');
+try { fs.unlinkSync(legacyCache); } catch(e) {
+  if(e.code!=='ENOENT')console.warn('Legacy usage cache could not be removed.');
+}
 const num = x => typeof x === 'number' && Number.isFinite(x) ? x : null;
-const safeDate = x => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x);
-
+const record = x => x !== null && typeof x === 'object' && !Array.isArray(x);
+const count = x => Number.isSafeInteger(x) && x >= 0 ? x : null;
+function safeDate(x){
+  if(typeof x !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(x))return false;
+  const d=new Date(x+'T00:00:00Z');
+  return Number.isFinite(d.getTime()) && d.toISOString().slice(0,10)===x;
+}
 function normalizeLimits(r) {
-  const buckets = Object.values(r?.rateLimitsByLimitId || {});
-  if (!buckets.length && r?.rateLimits) buckets.push(r.rateLimits);
-  const main = buckets.find(x => x?.limitId === 'codex') || buckets[0];
-  return [main?.primary, main?.secondary].filter(Boolean).map(w=>({
-    minutes:num(w.windowDurationMins), used:num(w.usedPercent), reset:num(w.resetsAt)
-  }));
+  const byId=record(r?.rateLimitsByLimitId)?r.rateLimitsByLimitId:{};
+  const explicit=[byId.codex,...Object.values(byId).filter(x=>x?.limitId==='codex')]
+    .find(x=>record(x)&&(x.limitId==null||x.limitId==='codex'));
+  const legacy=record(r?.rateLimits)&&(r.rateLimits.limitId==null||r.rateLimits.limitId==='codex')?r.rateLimits:null;
+  const now=Date.now()/1000;
+  for(const main of [explicit,legacy]){
+    const windows=new Map();
+    for(const w of [main?.primary,main?.secondary]){
+      if(!record(w)||![300,10080].includes(w.windowDurationMins))continue;
+      const used=num(w.usedPercent),reset=num(w.resetsAt);
+      // Bound the window to prevent malformed values driving unbounded UI work.
+      if(used===null||used<0||used>100||!Number.isSafeInteger(reset)||reset<=0||reset>now+w.windowDurationMins*60+600)continue;
+      windows.set(w.windowDurationMins,{minutes:w.windowDurationMins,used,reset});
+    }
+    if(windows.size)return [...windows.values()];
+  }
+  return [];
 }
 function normalizeUsage(r) {
   const seen = new Map();
-  for (const d of r?.dailyUsageBuckets || []) {
-    if (safeDate(d.startDate) && num(d.tokens) !== null && d.tokens >= 0) seen.set(d.startDate,d.tokens);
+  for (const d of Array.isArray(r?.dailyUsageBuckets)?r.dailyUsageBuckets:[]) {
+    if (record(d)&&safeDate(d.startDate)&&count(d.tokens)!==null) seen.set(d.startDate,d.tokens);
   }
-  return {lifetime:num(r?.summary?.lifetimeTokens), peak:num(r?.summary?.peakDailyTokens),
+  return {lifetime:count(r?.summary?.lifetimeTokens), peak:count(r?.summary?.peakDailyTokens),
     days:[...seen].map(([date,tokens])=>({date,tokens})).sort((a,b)=>a.date.localeCompare(b.date))};
 }
-function readCache() {
-  try {
-    const x = JSON.parse(fs.readFileSync(CACHE,'utf8'));
-    if (x.version !== 1 || !Array.isArray(x.limits) || !Array.isArray(x.usage?.days)) return null;
-    return x;
-  } catch { return null; }
-}
-let snapshot = readCache(), busy = false, status = 'loading', lastError = null, active = null, closing = false;
-function persist(x) {
-  try { fs.mkdirSync(HISTORY,{recursive:true}); fs.writeFileSync(CACHE,JSON.stringify(x),{encoding:'utf8',mode:0o600}); }
-  catch { console.warn('Local cache could not be saved; dashboard still works.'); }
-}
+let snapshot = null, busy = false, status = 'loading', lastError = null, active = null, closing = false;
 function rpcClient() {
   const win = process.platform === 'win32';
   // Resolve the official npm entry point from PATH, then launch it without a shell.
@@ -91,9 +100,9 @@ function rpcClient() {
   child.stdin.on('error',()=>fail('Codex input closed.'));
   rl.on('line',line=>{
     let m;try {m=JSON.parse(line);}catch{return;}
-    if (!Object.hasOwn(m,'id') || m.method || !pending.has(m.id)) return;
+    if (!record(m) || !Object.hasOwn(m,'id') || m.method || !pending.has(m.id)) return;
     const item=pending.get(m.id);pending.delete(m.id);clearTimeout(item.timer);
-    if(m.error) item.reject(Error(item.method+' returned RPC error '+String(m.error.code)));
+    if(m.error) item.reject(Error(item.method+' returned RPC error'+(Number.isSafeInteger(m.error.code)?' '+m.error.code:'')));
     else if(!Object.hasOwn(m,'result') || m.result == null) item.reject(Error(item.method+' returned no data.'));
     else item.resolve(m.result);
   });
@@ -111,7 +120,7 @@ function rpcClient() {
     if(closed)return;closed=true;fail('Codex client closed.');rl.close();child.stdin.end();
     setTimeout(()=>{
       if(child.exitCode===null && child.pid){
-        if(win) execFile('taskkill.exe',['/PID',String(child.pid),'/T','/F'],{windowsHide:true},()=>{});
+        if(win) execFile(path.join(process.env.SystemRoot||'C:\\Windows','System32','taskkill.exe'),['/PID',String(child.pid),'/T','/F'],{windowsHide:true},()=>{});
         else child.kill();
       }
     },2500).unref();
@@ -121,26 +130,41 @@ function rpcClient() {
 }
 async function refresh(){
   if(busy || closing)return;
-  busy=true;status='loading';lastError=null;
+  // Hide previous data before revalidating the current account. No account IDs or
+  // authentication material are stored; failed reads cannot resurrect old data.
+  busy=true;status='loading';snapshot=null;lastError=null;
   let client;
   try {
     client=rpcClient();
     await client.request('initialize',{clientInfo:{name:'ai_usage_monitor',version:'1.0.0'}});
     client.notify('initialized',{});
     const acct=await client.request('account/read',{refreshToken:false});
-    if(acct?.account?.type!=='chatgpt') throw Error('Sign in with ChatGPT using codex login (codex.cmd login on Windows).');
+    if(acct?.account?.type!=='chatgpt'){
+      status='error';lastError='Sign in with ChatGPT using codex login (codex.cmd login on Windows).';
+      return;
+    }
     const [limits,usage]=await Promise.allSettled([client.request('account/rateLimits/read'),client.request('account/usage/read')]);
-    let next={version:1,plan:acct.account.planType || 'chatgpt',limits:[],usage:{days:[],lifetime:null,peak:null},limitsAt:null,usageAt:null};
-    // Cache is not merged across accounts, nor used as current live data after reauthorization.
-    if (limits.status==='fulfilled'){next.limits=normalizeLimits(limits.value);next.limitsAt=Date.now();}
-    if (usage.status==='fulfilled'){next.usage=normalizeUsage(usage.value);next.usageAt=Date.now();}
-    if (limits.status==='rejected' && usage.status==='rejected') throw Error('Both usage requests failed.');
-    if(limits.status==='rejected'||usage.status==='rejected') {
-      status='partial';lastError=limits.status==='rejected'?limits.reason.message:usage.reason.message;
-    } else {status='ok';}
-    snapshot=next;persist(next);console.log('Updated: '+new Date().toLocaleString()+' | '+status);
-  } catch(e) {status='error';lastError=e.message;console.warn('Update failed: '+lastError);}
-  finally{client?.close();busy=false;}
+    const next={version:1,limits:[],usage:{days:[],lifetime:null,peak:null},limitsAt:null,usageAt:null};
+    if(limits.status==='fulfilled'){
+      next.limits=normalizeLimits(limits.value);
+      if(next.limits.length)next.limitsAt=Date.now();
+    }
+    if(usage.status==='fulfilled'){
+      next.usage=normalizeUsage(usage.value);
+      if(next.usage.days.length||next.usage.lifetime!==null||next.usage.peak!==null)next.usageAt=Date.now();
+    }
+    if(next.limitsAt===null&&next.usageAt===null){
+      status='error';lastError='No supported usage data returned by Codex.';return;
+    }
+    snapshot=next;
+    const complete=next.limits.length===2&&next.usageAt!==null&&next.usage.days.length>0&&next.usage.lifetime!==null&&next.usage.peak!==null;
+    status=complete?'ok':'partial';
+    lastError=complete?null:'Some supported usage data is unavailable.';
+    console.log('Updated: '+new Date().toLocaleString()+' | '+status);
+  } catch(e) {
+    snapshot=null;status='error';lastError='Could not refresh Codex usage. Check CLI installation and ChatGPT login.';
+    console.warn('Update failed: '+lastError);
+  } finally{client?.close();busy=false;}
 }
 
 const HTML = String.raw`<!doctype html>
@@ -175,7 +199,7 @@ details{border-radius:13px;margin-bottom:10px}summary{padding:15px 18px;cursor:p
 </section>
 <h2 class="section-title" data-i="tokenUsage">Token Usage</h2><section class="stats">
 <div class="panel"><div class="stat-label" data-i="today">Today</div><div class="stat" id="today">—</div><div class="cost" id="todayCost">—</div></div>
-<div class="panel"><div class="stat-label" data-i="week">Last 7 days</div><div class="stat" id="week">—</div><div class="cost" id="weekCost">—</div></div></section>
+<div class="panel"><div class="stat-label" data-i="week">Last 7 days</div><div class="stat" id="week">—</div><div class="cost" id="weekCost">—</div><p id="weekNote" class="foot" hidden></p></div></section>
 
 <details id="extra"><summary data-i="extra">Additional statistics & cost</summary><div class="details-body"><div class="detailstats">
 <div><div class="stat-label" data-i="peak">Daily record</div><div class="stat" id="peak">—</div><div class="cost" id="peakCost">—</div></div>
@@ -215,8 +239,8 @@ function forecast(w,at,now){
  if(reset===null||used===null||window===null||!n(at)||reset<=now||now-at/1000>900)return {seconds:null,reason:tr('Not enough data for projection','Недостатньо даних для прогнозу')};
  const elapsed=at/1000-(reset-window);
  if(elapsed<Math.min(window/40,300)||elapsed>window+60)return {seconds:null,reason:tr('Too early for a projection','Зарано для прогнозу')};
- if(used===0)return {seconds:null,reason:tr('No usage recorded in this window','У цьому періоді використання ще не зафіксовано')};
- return {seconds:(100-used)/used*elapsed,reason:''};
+ if(used===0)return {seconds:Math.max(0,reset-now),reason:tr('No usage recorded in this window; sufficient at this pace','У цьому періоді використання ще не зафіксовано; за цього темпу запасу вистачить')};
+ return {seconds:Math.max(0,(100-used)/used*elapsed-Math.max(0,now-at/1000)),reason:''};
 }
 function stepFor(rem,minutes){if(minutes===10080&&rem>=86400)return 86400;if(rem>3600)return rem>21600?21600:3600;if(rem>1800)return 900;if(rem>300)return 300;return 60}
 function tickLabel(s){if(s===0)return tr('Now','Зараз');if(s%86400===0)return '+'+s/86400+tr('d',' д');if(s%3600===0)return '+'+s/3600+tr('h',' год');return '+'+Math.round(s/60)+tr('m',' хв')}
@@ -250,14 +274,21 @@ function drawScale(id,remaining,estimate,minutes,level,left){
  for(const rail of [t,b,allocation]){const pin=document.createElement('i');pin.className='reset-pin';pin.style.left='calc('+pct(remaining)+' - 1px)';pin.title=tr('Reset time','Час скидання');rail.append(pin)}
 }
 function renderWindow(minutes,id){
- const s=data?.snapshot,w=s?.limits?.find(v=>v.minutes===minutes),now=Date.now()/1000,valid=n(w?.used),left=valid?clamp(100-w.used,0,100):null,remaining=n(w?.reset)?Math.max(0,w.reset-now):null;
- const freshLimit=n(s?.limitsAt)&&now-s.limitsAt/1000<=900&&n(remaining)&&remaining>0;
+ const s=data?.snapshot,w=s?.limits?.find(v=>v.minutes===minutes),now=Date.now()/1000;
+ const remaining=n(w?.reset)?w.reset-now:null;
+ const freshLimit=n(w?.used)&&n(s?.limitsAt)&&now-s.limitsAt/1000<=900&&n(remaining)&&remaining>0;
+ const left=freshLimit?clamp(100-w.used,0,100):null;
  const f=freshLimit?forecast(w,s.limitsAt,now):{seconds:null,reason:tr('Projection unavailable until data refreshes','Прогноз недоступний до оновлення даних')};
  const sufficient=n(f.seconds)&&n(remaining)&&f.seconds>=remaining;
  const level=n(f.seconds)&&!sufficient?(f.seconds<remaining/2?'red':'warn'):'';
- el('left'+id).textContent=valid?percent(Math.round(left*10)/10):'—';el('left'+id).className='big '+(valid&&left<=10?'red':valid&&left<25?'warn':'');
- el('time'+id).textContent=n(remaining)?duration(remaining):'—';el('budget'+id).textContent=n(f.seconds)?duration(f.seconds):'—';el('reset'+id).textContent=tr('Reset: ','Скидання: ')+(n(w?.reset)?dateTime(w.reset*1000):'—');el('left'+id).title=tr('Quota remaining','Залишок ліміту');el('budget'+id).title=f.reason||tr('Estimate based on average usage since the start of the quota window','Оцінка за середнім темпом використання з початку періоду');
- drawScale(id,remaining,f.seconds,minutes,level,freshLimit?left:null);
+ el('left'+id).textContent=freshLimit?percent(Math.round(left*10)/10):'—';
+ el('left'+id).className='big '+(freshLimit&&left<=10?'red':freshLimit&&left<25?'warn':'');
+ el('time'+id).textContent=freshLimit?duration(remaining):'—';
+ el('budget'+id).textContent=sufficient?tr('Enough until reset','Вистачить до скидання'):n(f.seconds)?duration(f.seconds):'—';
+ el('reset'+id).textContent=tr('Reset: ','Скидання: ')+(freshLimit?dateTime(w.reset*1000):n(remaining)&&remaining<=0?tr('Awaiting refresh','Очікування оновлення'):'—');
+ el('left'+id).title=tr('Quota remaining as last reported','Залишок ліміту за останніми даними');
+ el('budget'+id).title=f.reason||tr('Estimate based on average usage since the start of the quota window','Оцінка за середнім темпом використання з початку періоду');
+ drawScale(id,freshLimit?remaining:null,f.seconds,minutes,level,left);
 }
 // In-page alerts always work; OS notifications require browser permission and a secure context.
 const ALERT_KEY='usage-alerts-v1';
@@ -289,17 +320,47 @@ function renderAlerts(){
 }
 el('enableAlerts').onclick=async()=>{if(!nativeAvailable())return;try{await Notification.requestPermission()}catch{}alertButton();renderAlerts()};
 alertButton();
-function renderStats(){const u=data?.snapshot?.usage||{},map=new Map((u.days||[]).map(x=>[x.date,x.tokens])),d=dates(7),recent=d.filter(x=>map.has(x)),sum=recent.reduce((a,x)=>a+map.get(x),0);const show=(id,x)=>{el(id).textContent=n(x)?fmt.format(x):'—';el(id).title=n(x)?exact.format(x)+tr(' tokens',' токенів'):'';el(id+'Cost').textContent=price(x);el(id+'Cost').title=tr('Estimated API-equivalent value at the reference rate; not actual charges','Орієнтовна вартість за умовним тарифом API; не фактичне списання')};show('today',map.get(dateKey(new Date())));show('week',recent.length?sum:null);show('peak',u.peak);show('total',u.lifetime);el('week').title+=(recent.length<7?' · '+tr('Records available for ','Дані доступні за ')+recent.length+tr(' of 7 days',' із 7 днів'):'')}
+function renderStats(){const u=data?.snapshot?.usage||{},map=new Map((u.days||[]).map(x=>[x.date,x.tokens])),d=dates(7),recent=d.filter(x=>map.has(x)),sum=recent.reduce((a,x)=>a+map.get(x),0);const show=(id,x)=>{el(id).textContent=n(x)?fmt.format(x):'—';el(id).title=n(x)?exact.format(x)+tr(' tokens',' токенів'):'';el(id+'Cost').textContent=price(x);el(id+'Cost').title=tr('Estimated API-equivalent value at the reference rate; not actual charges','Орієнтовна вартість за умовним тарифом API; не фактичне списання')};show('today',map.get(dateKey(new Date())));show('week',recent.length?sum:null);show('peak',u.peak);show('total',u.lifetime);el('weekNote').hidden=!data?.snapshot||!n(data.snapshot.usageAt)||recent.length===7;el('weekNote').textContent=tr('Data available for ','Дані доступні за ')+recent.length+tr(' of 7 days',' із 7 днів')}
 function renderHistory(){const map=new Map((data?.snapshot?.usage?.days||[]).map(x=>[x.date,x.tokens]));let ds=el('range').value==='all'?[...map.keys()].sort():dates(Number(el('range').value));const graph=el('view').value==='graph';el('tableWrap').hidden=graph;el('chartWrap').hidden=!graph;
  if(!graph){const body=el('rows');body.replaceChildren();for(const d of [...ds].reverse()){const row=document.createElement('tr'),v=map.get(d);if(!n(v))row.className='missing';for(const x of [dateLabel(d),n(v)?exact.format(v):tr('No data','Немає даних'),price(v)]){const td=document.createElement('td');td.textContent=x;row.append(td)}body.append(row)}return}
  const max=Math.max(1,...ds.map(d=>map.get(d)||0)), chart=el('chart');chart.replaceChildren();chart.style.gridTemplateColumns='repeat('+Math.max(1,ds.length)+',minmax(43px,1fr))';
  for(const d of ds){const v=map.get(d),col=document.createElement('div');col.className='col';col.title=dateLabel(d)+': '+(n(v)?exact.format(v)+tr(' tokens · ',' токенів · ')+price(v):tr('No data','Немає даних'));const val=document.createElement('span');val.className='value';val.textContent=n(v)?fmt.format(v):'—';const area=document.createElement('div');area.className='bararea';const bar=document.createElement('div');bar.className='stick'+(n(v)?'':' missing');bar.style.height=n(v)?Math.max(2,v/max*100)+'%':'3px';const date=document.createElement('span');date.className='date';date.textContent=lang==='uk'?d.slice(8)+'.'+d.slice(5,7):d.slice(5,7)+'/'+d.slice(8);area.append(bar);col.append(val,area,date);chart.append(col)}}
-function render(){const s=data?.snapshot;const both=n(s?.limitsAt)&&n(s?.usageAt),stamp=both?Math.min(s.limitsAt,s.usageAt):s?.limitsAt||s?.usageAt;const stale=stamp&&Date.now()-stamp>15*60000;
- const current=data.status==='ok'&&both&&!stale;el('status').className='status'+(current?'':' bad');el('status').textContent=current?tr('Updated: ','Оновлено: ')+stampTime(stamp):data.status==='loading'&&!stamp?tr('Loading…','Завантаження…'):data.status==='loading'?tr('Updating · ','Оновлення · ')+dateTime(stamp):tr('Data incomplete or stale','Дані неповні або застарілі')+(stamp?' · '+dateTime(stamp):'');
- renderWindow(300,'5');renderWindow(10080,'7');renderAlerts();renderStats();if(el('history').open)renderHistory();el('status').title=data.error?tr('Refresh failed; retry in 5 minutes','Не вдалося оновити; повтор через 5 хвилин'):''}
-async function poll(){try{const res=await fetch('data',{cache:'no-store'});if(!res.ok)throw Error();data=await res.json();render()}catch{el('status').className='status bad';el('status').textContent=tr('Local server unavailable','Локальний сервер недоступний');el('status').title=tr('Start the local monitor again. Data may be stale.','Запустіть локальний монітор знову. Дані можуть бути застарілими.')}}
+function renderStatus(){
+ const s=data?.snapshot,both=n(s?.limitsAt)&&n(s?.usageAt);
+ const stamp=both?Math.min(s.limitsAt,s.usageAt):s?.limitsAt||s?.usageAt;
+ const stale=stamp&&Date.now()-stamp>15*60000;
+ const expired=(s?.limits||[]).some(w=>w.reset<=Date.now()/1000);
+ const current=data?.status==='ok'&&both&&!stale&&!expired;
+ const unavailable=data?.status==='unavailable';
+ el('status').className='status'+(current?'':' bad');
+ el('status').textContent=unavailable?tr('Local server unavailable','Локальний сервер недоступний'):
+   current?tr('Updated: ','Оновлено: ')+stampTime(stamp):
+   expired?tr('Awaiting refresh','Очікування оновлення'):
+   data?.status==='loading'?tr('Updating…','Оновлення…'):
+   tr('Data incomplete or unavailable','Дані неповні або недоступні')+(stamp?' · '+dateTime(stamp):'');
+ el('status').title=unavailable?tr('Start the local monitor again.','Запустіть локальний монітор знову.'):
+   data?.error?tr('Check Codex login and CLI compatibility; retry in 5 minutes','Перевірте вхід у Codex та сумісність CLI; повтор через 5 хвилин'):'';
+}
+function render(){
+ renderStatus();renderWindow(300,'5');renderWindow(10080,'7');renderAlerts();renderStats();
+ if(el('history').open)renderHistory();
+}
+let polling=false;
+async function poll(){
+ if(polling)return;polling=true;
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);
+ try{
+   const res=await fetch('data',{cache:'no-store',signal:controller.signal});
+   if(!res.ok)throw Error();
+   data=await res.json();
+   render();
+ }catch{
+   // Do not leave previous account statistics on-screen after a failed connection.
+   data={snapshot:null,status:'unavailable',error:null};render();
+ }finally{clearTimeout(timer);polling=false;}
+}
 el('rate').onchange=setRate;el('resetRate').onclick=()=>{el('rate').value=2;setRate()};el('range').onchange=renderHistory;el('view').onchange=renderHistory;el('history').ontoggle=()=>{if(el('history').open)renderHistory()};el('full').onclick=()=>{if(document.fullscreenElement)document.exitFullscreen?.();else document.documentElement.requestFullscreen?.().catch(()=>{})};
-el('lang').onchange=()=>{lang=el('lang').value==='uk'?'uk':'en';try{localStorage.setItem('usage-language',lang)}catch{}applyLanguage()};applyLanguage();poll();setInterval(poll,15000);setInterval(()=>{renderWindow(300,'5');renderWindow(10080,'7');renderAlerts()},30000);
+el('lang').onchange=()=>{lang=el('lang').value==='uk'?'uk':'en';try{localStorage.setItem('usage-language',lang)}catch{}applyLanguage()};applyLanguage();poll();setInterval(poll,15000);setInterval(()=>{renderStatus();renderWindow(300,'5');renderWindow(10080,'7');renderAlerts()},30000);
 </script></body></html>`;
 const server=http.createServer((req,res)=>{
   const headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"};
@@ -325,4 +386,5 @@ server.listen(PORT,LAN?'0.0.0.0':'127.0.0.1',()=>{
   refresh();
   const interval=setInterval(refresh,REFRESH_MS);interval.unref();
 });
-process.on('SIGINT',()=>{closing=true;server.close();if(active?.pid){active.stdin.end();if(process.platform==='win32')execFile('taskkill.exe',['/PID',String(active.pid),'/T','/F'],{windowsHide:true},()=>{});else active.kill();}setTimeout(()=>process.exit(0),500).unref();});
+function shutdown(){closing=true;server.close();if(active?.pid){active.stdin.end();if(process.platform==='win32')execFile(path.join(process.env.SystemRoot||'C:\\Windows','System32','taskkill.exe'),['/PID',String(active.pid),'/T','/F'],{windowsHide:true},()=>{});else active.kill();}setTimeout(()=>process.exit(0),500).unref();}
+process.on('SIGINT',shutdown);process.on('SIGTERM',shutdown);

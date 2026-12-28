@@ -30,7 +30,7 @@ A lightweight, local dashboard for monitoring Codex usage with a ChatGPT subscri
 
 ## Quick start (Windows)
 
-1. Install a supported Node.js LTS version (20 or newer) and the official Codex CLI.
+1. Install a currently supported Node.js LTS version (Node.js 24 is recommended) and the official Codex CLI.
 2. Open PowerShell and run:
 
    ~~~powershell
@@ -70,11 +70,11 @@ To disable autostart:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\AI-Usage-Startup.ps1 -Uninstall
 ~~~
 
-Your settings and saved dashboard URL key are retained. Windows Script Host and Task Scheduler are required for autostart. No admin rights are intended to be needed, but organization policies may prevent task registration.
+Your installed files, saved dashboard URL key and settings are retained. The installer requires Windows Script Host with the VBScript engine and Task Scheduler. It checks these prerequisites before interrupting an existing installation, refuses to replace an unrelated scheduled task and attempts to restore the previous task and files if an update fails. If automatic rollback fails, it prints the backup location for manual recovery. No admin rights are intended to be needed, but organization policies may prevent task registration.
 
 ### macOS / Linux (manual launch)
 
-With Node.js 20+ and the official Codex CLI installed on PATH:
+With a currently supported Node.js LTS and the official Codex CLI installed on PATH:
 
 ~~~sh
 codex login
@@ -85,28 +85,45 @@ Add `--lan` for a trusted local network, or `--port=8766` for a different local 
 
 ## Understanding the numbers
 
-The dashboard reads data from the signed-in Codex CLI app-server, via local stdio RPC. It requests account status, quota windows and reported token activity; it does not submit a model prompt. The account usage RPC may be unavailable or change between Codex versions. Not all plans or models necessarily expose the same limits, or all token activity. Missing days are not treated as zero.
+The dashboard reads data from the signed-in Codex CLI app-server, via local stdio RPC. It requests account status, quota windows and reported token activity; it does not submit a model prompt. The account usage RPC may be unavailable or change between Codex versions. Not all plans or models necessarily expose the same limits, or all token activity. Missing days are not treated as zero. The seven-day sum includes only available dates, and incomplete coverage is shown below the value. Dates are selected in the viewing browser’s local time zone; OpenAI’s daily bucket boundaries may differ.
 
 - Quota percentages and raw tokens are different metrics. The remaining quota is not a fixed count of raw tokens.
-- The forecast is a simple extrapolation of mean usage since the start of the current quota window, not guaranteed remaining working time. The budget divides the remaining quota evenly until reset.
+- The forecast extrapolates mean usage since the start of the current quota window and counts down to the projected exhaustion time. It assumes the same usage pace continues, not guaranteed working time. If the estimate reaches the reset, it shows “Enough until reset”. The budget divides the last reported remaining quota evenly until reset. Expired or stale quotas are hidden rather than assuming a new quota.
 - Dollar estimates multiply reported total tokens by a configurable reference rate (initially $2 per million). They are **not actual charges** or a model-specific API bill.
-- Data is refreshed every five minutes. The browser polls the local monitor every 15 seconds. Today can be incomplete. Native notifications require an open dashboard, browser permission and a secure context; ordinary LAN HTTP may support only the in-page alert.
+- Data is refreshed every five minutes. Each refresh starts with an empty snapshot and only exposes validated data from the current signed-in session; a failed or incomplete refresh shows only the available validated data. The browser polls the local monitor every 15 seconds and aborts requests after 10 seconds. Today can be incomplete. Native notifications require an open dashboard, browser permission and a secure context; ordinary LAN HTTP may support only the in-page alert.
 
 ## Privacy and security
 
 The dashboard binds to loopback by default. LAN mode is opt-in and uses plain HTTP with a randomly generated persistent secret URL path. Anyone who knows the URL and can reach the server can read the dashboard. Use it only on your own trusted devices and networks, never expose it to the internet, and do not share or screenshot the full URL.
 
-The key, saved dashboard addresses and last usage snapshot are written to `~/.ai-usage-monitor/` in the local user profile. The monitor does not read or export authentication tokens or store raw Codex responses. Codex itself communicates with OpenAI using its existing signed-in session. No analytics or third-party tracking is included. Browser preferences are kept in browser local storage. To clear cached activity or rotate the secret URL, stop the monitor and delete the corresponding local files (`usage.json`, or `access-key` and `dashboard-links.json`).
+The persistent access key and dashboard addresses are written to `~/.ai-usage-monitor/` in the local user profile. Usage data is held only in memory; older versions' `usage.json` is removed at startup when possible. The monitor does not read or export authentication tokens, store account identifiers or retain raw Codex responses. Codex itself communicates with OpenAI using its existing signed-in session. No analytics or third-party tracking is included. Browser preferences are kept in browser local storage. To rotate the secret URL, stop the monitor and delete `access-key` and `dashboard-links.json`; the next start generates a new link. If an old `usage.json` remains after migration, it can be removed manually while stopped.
+
+### Switching accounts
+
+Stop the monitor (Ctrl+C for manual launch, or use the Windows uninstall command to stop the registered task). Sign out of the Codex CLI and sign in to the intended ChatGPT account. Restart the monitor or reinstall autostart with the desired LAN option. No prior account's saved snapshot is loaded. A sign-out while the monitor is running is detected at the next refresh; stop it first to avoid the polling interval exposing the last report.
+
+## Troubleshooting
+
+- **CLI not found / data unavailable:** Check `codex --version` (`codex.cmd --version` for npm installations on Windows) and verify ChatGPT sign-in. Unsupported or malformed RPC responses are treated as unavailable or partial, not successful.
+- **Port 8765 in use:** Stop the existing monitor or choose another port for manual launch. The Windows installer uses port 8765.
+- **Autostart fails:** Check Task Scheduler and Windows Script Host / VBScript availability; try manual launch. The installer does not modify Windows optional components.
+- **Cannot open the tablet address:** Confirm `--lan` or `-Lan`, a trusted private network, current IP address and the relevant private-network firewall permission.
+
+### Full removal (Windows)
+
+First remove autostart with `-Uninstall` (see above) and stop any manually running monitor. The installer retains its copies at `%LOCALAPPDATA%\AI-Usage-Monitor`; if no longer needed, delete that directory. To also remove the dashboard key and saved link, delete `%USERPROFILE%\.ai-usage-monitor`. This invalidates existing dashboard bookmarks. Browser settings can be cleared separately using the browser's site-data controls. Codex credentials and CLI installation are not removed.
 
 This is an independent community project, not affiliated with or endorsed by OpenAI.
 
 ## Status
 
-Initial public version. The original Windows monitor was tested with Codex CLI 0.180.0; compatibility with future changes is not guaranteed. The public package's smoke tests use simulated RPC responses, not live account data. Windows autostart and the revised Windows CLI resolution still need verification on a clean Windows installation.
+Pre-release public source, following the independent audit. The original Windows monitor was tested with Codex CLI 0.180.0. The revised source and regression tests were verified on Linux with Node.js 24.24.0 using simulated RPC and browser DOM, not a live account. Windows autostart, rollback, Windows CLI resolution and a full browser run still need verification. Compatibility with future CLI changes is not guaranteed.
 
 ## Development
 
-Run `node smoke-test.cjs` on Linux/macOS to test against simulated RPC responses. No live account is needed.
+Run `node smoke-test.cjs` to test against simulated RPC responses and a minimal browser DOM. The tests cover account changes, malformed data, quota selection, protected endpoints, time estimates, incomplete history, aborted polling and stable URLs. No live account is needed. The fixture is designed for Linux/macOS and Windows; only Linux has been exercised. With Playwright and Chromium installed separately, set `DASHBOARD_SCREENSHOT` to a file path (and optionally `CHROMIUM_PATH`) to run the full browser test and capture a synthetic-data screenshot.
+
+For security concerns, see [SECURITY.md](SECURITY.md).
 
 ## License
 
