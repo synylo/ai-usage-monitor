@@ -1,0 +1,11 @@
+node_modules/
+.ai-usage-monitor/
+access-key
+dashboard-links.json
+usage.json
+auth.json
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db
