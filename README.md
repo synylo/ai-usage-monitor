@@ -2,6 +2,10 @@
 
 A lightweight, local dashboard for monitoring Codex usage with a ChatGPT subscription. Keep it open on a second monitor or a tablet to see how much quota you have left and plan your work before the next reset.
 
+![Desktop dashboard showing both quota windows and token usage](docs/dashboard.webp)
+
+*Illustrative preview based on the actual interface, edited for clarity with synthetic usage data. Values are not from a real account.*
+
 ## Features
 
 - Remaining 5-hour and weekly Codex quotas and reset countdowns.
@@ -12,6 +16,17 @@ A lightweight, local dashboard for monitoring Codex usage with a ChatGPT subscri
 - Configurable estimated API-equivalent token value in USD.
 - English and Ukrainian interface, responsive layout and full-screen mode.
 - No additional npm dependencies or external dashboard service.
+
+## Additional views
+
+![Expanded statistics and seven-day usage chart](docs/statistics.webp)
+
+<details>
+<summary>Mobile dashboard</summary>
+
+<img src="docs/mobile.webp" alt="Mobile layout with vertically stacked quota panels" width="400">
+
+</details>
 
 ## Quick start (Windows)
 
